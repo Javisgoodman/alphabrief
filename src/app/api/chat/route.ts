@@ -8,7 +8,7 @@ export async function POST(req: NextRequest) {
 
   try {
     const response = await client.messages.create({
-      model: 'claude-sonnet-4-20250514',
+      model: 'claude-sonnet-4-6',
       max_tokens: 1024,
       system: `당신은 AlphaBrief의 AI 금융 어시스턴트입니다. 
 경제 캘린더, 환율, 원유 가격, 주식 분석에 대해 전문적이고 간결하게 답변합니다.
