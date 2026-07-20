@@ -1,10 +1,9 @@
-@import url('https://fonts.googleapis.com/css2?family=Sora:wght@300;400;500;600;700&family=DM+Mono:ital,wght@0,300;0,400;0,500;1,300&family=Instrument+Serif:ital@0;1&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Sora:wght@300;400;500;600;700&family=DM+Mono:ital,wght@0,300;0,400;0,500;1,300&display=swap');
 @import "tailwindcss";
 
 :root {
   --font-body: 'Sora', sans-serif;
   --font-mono: 'DM Mono', monospace;
-  --font-serif: 'Instrument Serif', serif;
   --bg: #08080f;
   --bg-card: #0f0f1a;
   --bg-hover: #141425;
@@ -18,48 +17,14 @@
   --accent-green: #2dd4a0;
   --accent-amber: #f5a623;
   --accent-red: #ff6b6b;
-  --accent-purple: #a78bfa;
 }
-
 * { box-sizing: border-box; margin: 0; padding: 0; }
-
-body {
-  background: var(--bg);
-  color: var(--text-primary);
-  font-family: var(--font-body);
-  -webkit-font-smoothing: antialiased;
-}
-
-::-webkit-scrollbar { width: 4px; height: 4px; }
-::-webkit-scrollbar-track { background: transparent; }
+body { background: var(--bg); color: var(--text-primary); font-family: var(--font-body); -webkit-font-smoothing: antialiased; }
+::-webkit-scrollbar { width: 4px; }
 ::-webkit-scrollbar-thumb { background: var(--border-hover); border-radius: 2px; }
-
-@keyframes fadeUp {
-  from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-@keyframes shimmer {
-  0% { background-position: -200% 0; }
-  100% { background-position: 200% 0; }
-}
+@keyframes fadeUp { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
+@keyframes shimmer { 0%{background-position:-200% 0} 100%{background-position:200% 0} }
 @keyframes spin { to { transform: rotate(360deg); } }
-
-.fade-up { animation: fadeUp 0.35s ease both; }
-.fade-up-1 { animation: fadeUp 0.35s 0.05s ease both; }
-.fade-up-2 { animation: fadeUp 0.35s 0.1s ease both; }
-.fade-up-3 { animation: fadeUp 0.35s 0.15s ease both; }
-.fade-up-4 { animation: fadeUp 0.35s 0.2s ease both; }
-
-.skeleton {
-  background: linear-gradient(90deg, var(--bg-card) 25%, var(--bg-hover) 50%, var(--bg-card) 75%);
-  background-size: 200% 100%;
-  animation: shimmer 1.5s infinite;
-  border-radius: 8px;
-}
-
-.spinner {
-  border: 2px solid var(--border);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: spin 0.7s linear infinite;
-}
+.fade-up { animation: fadeUp 0.3s ease both; }
+.skeleton { background: linear-gradient(90deg,var(--bg-card) 25%,var(--bg-hover) 50%,var(--bg-card) 75%); background-size:200% 100%; animation:shimmer 1.5s infinite; border-radius:8px; }
+.spinner { border:2px solid var(--border); border-top-color:var(--accent); border-radius:50%; animation:spin 0.7s linear infinite; }

@@ -8,14 +8,12 @@ import ChatView from '@/components/ChatView';
 
 export default function Home() {
   const [activeTab, setActiveTab] = useState('calendar');
-
   const views: Record<string, React.ReactNode> = {
     calendar: <CalendarView />,
-    macro:    <MacroView />,
-    company:  <CompanyView />,
-    chat:     <ChatView />,
+    macro: <MacroView />,
+    company: <CompanyView />,
+    chat: <ChatView />,
   };
-
   return (
     <div style={{ display: 'flex', minHeight: '100vh' }}>
       <Sidebar activeTab={activeTab} onTabChange={setActiveTab} />
