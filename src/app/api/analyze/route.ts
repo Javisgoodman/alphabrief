@@ -21,73 +21,75 @@ export async function POST(req: NextRequest) {
 
     if (quote.status === 'rejected') {
       return NextResponse.json(
-        { error: `"${company}" 데이터를 찾을 수 없습니다. 정확한 종목명 또는 티커(AAPL, 005930)를 입력해주세요.` },
+        { error: `"${company}" 종목을 찾을 수 없습니다. 정확한 기업명 또는 티커(AAPL, 005930.KS)를 입력해주세요.` },
         { status: 404 }
       );
     }
 
-    const q  = quote.value;
-    const sm = summary.status === 'fulfilled' ? summary.value : null;
-    const eq = earnings.status === 'fulfilled' ? earnings.value : [];
-    const nw = newsRaw.status === 'fulfilled'  ? newsRaw.value  : [];
+    const q = quote.value;
+    const s = summary.status === 'fulfilled' ? summary.value : null;
+    const earningsData = earnings.status === 'fulfilled' ? earnings.value : [];
+    const newsData = newsRaw.status === 'fulfilled' ? newsRaw.value : [];
 
-    const currency = sm?.currency || q.currency || 'USD';
-    const per      = sm?.per ?? 0;
-    const pbr      = sm?.pbr ?? 0;
-    const mktCap   = formatMarketCap(sm?.marketCap ?? 0, currency);
-    const longName  = sm?.longName || q.shortName || company;
-    const sector    = sm?.sector   || sm?.industry || '정보 없음';
+    const currency  = s?.currency || q.currency || 'USD';
+    const price     = q.price;
+    const per       = s?.per  ?? 0;
+    const pbr       = s?.pbr  ?? 0;
+    const mktCap    = s?.marketCap ?? 0;
+    const name      = s?.longName || q.shortName || company;
+    const sector    = s?.sector || s?.industry || '정보 없음';
+
+    // 거래소 판별
+    let exchange = q.exchange;
+    if (ticker.endsWith('.KS'))  exchange = 'KRX';
+    else if (ticker.endsWith('.KQ')) exchange = 'KOSDAQ';
+    else if (!exchange) exchange = 'NYSE/NASDAQ';
 
     // 뉴스 감성 분석
-    const recentNews = nw.map((n: { date: string; title: string; url: string }) => ({
+    const recentNews = newsData.map((n: any) => ({
       date:      n.date,
       title:     n.title,
       sentiment: sentimentFromTitle(n.title),
     }));
 
-    // 8분기 실적 (YoY 성장률 계산)
-    const quarterlyResults = eq.map((e, i) => {
-      const prev = eq[i + 4]; // 4분기 전 = 1년 전 동기
-      const revenueGrowth =
-        prev && prev.revenue && e.revenue
-          ? +((e.revenue - prev.revenue) / Math.abs(prev.revenue) * 100).toFixed(1)
-          : undefined;
-      return { ...e, revenueGrowth };
+    // 주가 예측
+    const weeklyPrediction = predictWeekly(price, q.changePct, per, currency);
+
+    // 분기별 YoY 성장률 계산
+    const quarterlyResults = earningsData.map((q: any, i: number, arr: any[]) => {
+      const prevYear = arr[i + 4];
+      const revenueGrowth = prevYear && prevYear.revenue && q.revenue
+        ? +((q.revenue - prevYear.revenue) / Math.abs(prevYear.revenue) * 100).toFixed(1)
+        : undefined;
+      return { ...q, revenueGrowth };
     });
 
-    // 주요 일정 (고정 안내)
-    const upcomingEvents = [
-      { date: '분기별', event: '실적 발표 — 정확한 날짜는 IR 홈페이지 확인' },
-      { date: '수시',   event: '주주총회 / 배당 공시 (사업보고서 확인)' },
-      { date: '확인필요', event: `DART 공시: https://dart.fss.or.kr (국내) | SEC Edgar (미국)` },
-    ];
-
-    // 주가 예측
-    const prediction = predictWeekly(q.price, q.changePct, per, currency);
-
     return NextResponse.json({
-      name:           longName,
+      name,
       ticker,
-      exchange:       ticker.endsWith('.KS') ? 'KRX' : ticker.endsWith('.KQ') ? 'KOSDAQ' : 'NYSE/NASDAQ',
-      currentPrice:   q.price,
-      priceChange:    q.change,
-      priceChangePct: q.changePct,
+      exchange,
+      currentPrice:    price,
+      priceChange:     q.change,
+      priceChangePct:  q.changePct,
       per,
       pbr,
-      marketCap:      mktCap,
+      marketCap:       formatMarketCap(mktCap, currency),
       sector,
       currency,
       fiftyTwoWeekHigh: q.high52,
       fiftyTwoWeekLow:  q.low52,
       quarterlyResults,
-      upcomingEvents,
+      upcomingEvents: [
+        { date: '공시 확인', event: '다음 분기 실적 발표 일정' },
+        { date: 'dart.fss.or.kr', event: '국내 공시 시스템 (KRX 종목)' },
+        { date: 'ir.company.com', event: 'IR 페이지에서 정확한 일정 확인' },
+      ],
       recentNews,
-      weeklyPrediction: prediction,
-      dataSource: 'Yahoo Finance (실시간, 무료)',
+      weeklyPrediction,
+      dataSource: 'Yahoo Finance (실시간)',
     });
-
   } catch (e: any) {
-    console.error('analyze error:', e);
+    console.error('Analyze error:', e);
     return NextResponse.json({ error: `분석 실패: ${e.message}` }, { status: 500 });
   }
 }
