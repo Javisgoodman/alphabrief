@@ -93,9 +93,18 @@ export default function CompanyView() {
     setLoading(false);
   };
 
-  const metricLabel: Record<string,string> = { revenue:'매출', operatingProfit:'영업이익', eps:'EPS' };
-  const chartData = (data?.quarterlyResults ?? []).slice().reverse().map(q => ({ ...q, name:q.quarter }));
-  const hasChart  = chartData.some(q => (q as any)[metric] !== 0);
+  const metricLabel: Record<string,string> = { revenue:'매출(조원)', operatingProfit:'영업이익(조원)', eps:'EPS' };
+  // 조원 단위 변환 (KRW이고 revenue > 10000이면 조원)
+  const isJoWon = data?.currency === 'KRW' && (data?.quarterlyResults?.[0]?.revenue ?? 0) > 10000;
+  const chartData = (data?.quarterlyResults ?? []).slice().reverse().map(q => ({
+    ...q,
+    name: q.quarter,
+    revenueDisp:         isJoWon ? +(q.revenue / 10000).toFixed(1) : q.revenue,
+    operatingProfitDisp: isJoWon ? +(q.operatingProfit / 10000).toFixed(1) : q.operatingProfit,
+    netIncomeDisp:       isJoWon ? +(q.netIncome / 10000).toFixed(1) : q.netIncome,
+  }));
+  const metricKey = metric === 'revenue' ? 'revenueDisp' : metric === 'operatingProfit' ? 'operatingProfitDisp' : 'eps';
+  const hasChart  = chartData.length > 0 && chartData.some(q => (q as any)[metricKey] !== 0);
   const priceUp   = (data?.priceChange ?? 0) >= 0;
   const predCfg   = data ? DIR[data.weeklyPrediction.direction] : null;
   const currency  = data?.currency ?? 'USD';
@@ -215,9 +224,9 @@ export default function CompanyView() {
                       tickFormatter={v => Math.abs(v)>=1e9?`${(v/1e9).toFixed(0)}B`:Math.abs(v)>=1e6?`${(v/1e6).toFixed(0)}M`:Math.abs(v)>=1000?`${(v/1000).toFixed(0)}K`:String(v)}/>
                     <Tooltip content={<QTip/>} cursor={{ fill:'rgba(255,255,255,0.03)' }}/>
                     <ReferenceLine y={0} stroke="var(--border)"/>
-                    <Bar dataKey={metric} name={metricLabel[metric]} radius={[4,4,0,0]}>
+                    <Bar dataKey={metricKey} name={metricLabel[metric]} radius={[4,4,0,0]}>
                       {chartData.map((entry,i) => {
-                        const val = (entry as any)[metric];
+                        const val = (entry as any)[metricKey];
                         return <Cell key={i} fill={val<0?'#ff6b6b':i===chartData.length-1?'var(--accent)':'rgba(91,143,255,0.35)'}/>;
                       })}
                     </Bar>
