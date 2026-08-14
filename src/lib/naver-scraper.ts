@@ -2,6 +2,7 @@
  * 네이버 금융 스크래퍼
  * Vercel 서버사이드에서 실행 — 네이버 금융 HTML/JSON 파싱
  */
+import yahooFinance from 'yahoo-finance2';
 
 const NAV_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -68,56 +69,126 @@ const US_TICKERS = new Set([
   'SPY','QQQ','DIA','IWM',
 ]);
 
-export function resolveTicker(input: string): { code: string; isKR: boolean } {
-  const lower = input.toLowerCase().trim();
+// 숫자/단위(쉼표, "배", "%", "조", "억" 등)가 섞인 네이버 응답값에서 숫자만 추출
+function parseNum(v: unknown): number {
+  if (v == null) return 0;
+  const s = String(v).replace(/,/g, '').match(/-?\d+\.?\d*/);
+  return s ? parseFloat(s[0]) : 0;
+}
 
-  // 1) 한국어 이름
+// 네이버 종목명 자동완성 — KR_MAP에 없는 임의의 한글 종목명도 코드로 변환
+async function naverAutoComplete(query: string): Promise<{ code: string; name: string } | null> {
+  try {
+    const json = await navFetch(
+      `https://m.stock.naver.com/front-api/search/autoComplete?query=${encodeURIComponent(query)}&target=stock`,
+      true
+    );
+    if (!json) return null;
+    const d = JSON.parse(json);
+    const items: any[] = d?.result?.items ?? [];
+    const stock = items.find((it: any) => it.code && /^\d{6}$/.test(it.code));
+    return stock ? { code: stock.code, name: stock.name ?? query } : null;
+  } catch { return null; }
+}
+
+// Yahoo Finance 종목 검색 — 회사 영문명("apple" 등)도 티커로 변환
+async function yahooSearchTicker(query: string): Promise<string | null> {
+  try {
+    const result = await yahooFinance.search(query, { quotesCount: 5, newsCount: 0 } as any);
+    const quotes = (result?.quotes ?? []) as any[];
+    const match = quotes.find(
+      (q) => q.isYahooFinance && (q.quoteType === 'EQUITY' || q.quoteType === 'ETF') && q.symbol
+    );
+    return match?.symbol ?? null;
+  } catch { return null; }
+}
+
+export async function resolveTicker(input: string): Promise<{ code: string; isKR: boolean }> {
+  const trimmed = input.trim();
+  const lower = trimmed.toLowerCase();
+
+  // 1) 한국어 이름 고정 매핑 (네트워크 없이 즉시 처리)
   if (KR_MAP[lower]) return { code: KR_MAP[lower], isKR: true };
 
-  // 2) 6자리 숫자 → KRX
-  if (/^\d{6}$/.test(input)) return { code: input, isKR: true };
+  // 2) 6자리 숫자 → KRX 코드
+  if (/^\d{6}$/.test(trimmed)) return { code: trimmed, isKR: true };
 
-  // 3) 미국 티커
-  const upper = input.toUpperCase();
-  if (US_TICKERS.has(upper) || /^[A-Z]{1,5}(\.[A-Z])?$/.test(upper)) {
-    return { code: upper, isKR: false };
+  // 3) 한글이 포함된 임의의 종목명 → 네이버 자동완성으로 코드 조회
+  if (/[가-힣]/.test(trimmed)) {
+    const found = await naverAutoComplete(trimmed);
+    if (found) return { code: found.code, isKR: true };
   }
 
-  // 4) 기본: KRX 가정
-  return { code: input, isKR: true };
+  const upper = trimmed.toUpperCase();
+
+  // 4) 잘 알려진 미국 티커 목록에 있으면 즉시 처리
+  if (US_TICKERS.has(upper)) return { code: upper, isKR: false };
+
+  // 5) 영문 입력 → Yahoo Finance 검색으로 티커 확정 (예: "apple" → AAPL)
+  if (/[a-zA-Z]/.test(trimmed)) {
+    const yTicker = await yahooSearchTicker(trimmed);
+    if (yTicker) return { code: yTicker, isKR: false };
+  }
+
+  // 6) 짧은 영문 대문자 조합이면 티커로 간주
+  if (/^[A-Z]{1,5}(\.[A-Z])?$/.test(upper)) return { code: upper, isKR: false };
+
+  // 7) 최종 폴백: KRX 코드로 가정 (찾지 못하면 라우트에서 명확한 오류 메시지 반환)
+  return { code: trimmed, isKR: true };
 }
 
 // ── 네이버 금융: 한국 주식 현재가 + 기본 정보 ──
 export async function getKRStock(code: string) {
-  // 모바일 API (JSON)
-  const mobileUrl = `https://m.stock.naver.com/api/stock/${code}/basic`;
-  const mobileJson = await navFetch(mobileUrl, true);
+  let price = 0, change = 0, changePct = 0, name = '', marketCap = '-', per = 0, pbr = 0;
 
-  let price = 0, change = 0, changePct = 0, name = '', marketCap = '', per = 0, pbr = 0;
-
-  if (mobileJson) {
+  // 1) 실시간 시세 (가격/등락) — 공개 polling API, 가장 안정적
+  const rtJson = await navFetch(`https://polling.finance.naver.com/api/realtime/domestic/stock/${code}`, true);
+  if (rtJson) {
     try {
-      const d = JSON.parse(mobileJson);
-      price     = parseFloat(d.closePrice?.replace(/,/g,'') ?? '0');
-      change    = parseFloat(d.compareToPreviousClosePrice?.replace(/,/g,'') ?? '0');
-      changePct = parseFloat(d.fluctuationsRatio ?? '0');
-      name      = d.stockName ?? '';
-      per       = parseFloat(d.per ?? '0');
-      pbr       = parseFloat(d.pbr ?? '0');
-      marketCap = d.marketValue ? formatMarketCap(parseFloat(d.marketValue.replace(/,/g,'')) * 1e8, 'KRW') : '-';
+      const d = JSON.parse(rtJson);
+      const row = d?.datas?.[0];
+      if (row) {
+        price     = parseNum(row.closePrice);
+        change    = parseNum(row.compareToPreviousClosePrice);
+        changePct = parseNum(row.fluctuationsRatio);
+        name      = row.stockName || name;
+      }
     } catch { /* fallthrough */ }
   }
 
-  // 폴백: PC 버전 HTML 파싱
+  // 2) 종합 스냅샷 — 종목명, PER, PBR, 시가총액
+  const integJson = await navFetch(`https://m.stock.naver.com/api/stock/${code}/integration`, true);
+  if (integJson) {
+    try {
+      const d = JSON.parse(integJson);
+      name = name || d.stockName || d.stockNameEng || name;
+      const infos: any[] = d.totalInfos ?? [];
+      const findInfo = (key: string) => infos.find((i: any) => i.code === key)?.value;
+
+      const perRaw = findInfo('per');
+      const pbrRaw = findInfo('pbr');
+      const capRaw = findInfo('marketValue');
+      if (perRaw) per = parseNum(perRaw);
+      if (pbrRaw) pbr = parseNum(pbrRaw);
+      if (capRaw) marketCap = String(capRaw).trim(); // 네이버가 이미 "OO조 OO억" 형태로 포맷해서 내려줌
+
+      if (!price) {
+        const lastClose = findInfo('lastClosePrice');
+        if (lastClose) price = parseNum(lastClose);
+      }
+    } catch { /* fallthrough */ }
+  }
+
+  // 3) 최종 폴백: 구버전 PC HTML 파싱 (위 JSON API가 모두 실패한 경우에만)
   if (!price) {
     const html = await navFetch(`https://finance.naver.com/item/main.nhn?code=${code}`);
     if (html) {
       const priceMatch = html.match(/id="_nowVal"[^>]*>([\d,]+)</);
       const changeMatch = html.match(/id="_diff"[^>]*>([\d,.]+)</);
       const nameMatch = html.match(/class="wrap_company"[^>]*>[\s\S]*?<h2[^>]*><a[^>]*>([^<]+)</);
-      if (priceMatch) price = parseFloat(priceMatch[1].replace(/,/g,''));
-      if (changeMatch) change = parseFloat(changeMatch[1].replace(/,/g,''));
-      if (nameMatch) name = nameMatch[1].trim();
+      if (priceMatch) price = parseNum(priceMatch[1]);
+      if (changeMatch) change = parseNum(changeMatch[1]);
+      if (nameMatch) name = name || nameMatch[1].trim();
       if (price && change) changePct = +((change / (price - change)) * 100).toFixed(2);
     }
   }
@@ -127,6 +198,66 @@ export async function getKRStock(code: string) {
 
 // ── 네이버 금융: 분기 실적 ──
 export async function getKRQuarterly(code: string) {
+  // 1) 모바일 재무 API — 구조화된 JSON (우선 사용)
+  const json = await navFetch(`https://m.stock.naver.com/api/stock/${code}/finance/quarter`, true);
+  if (json) {
+    try {
+      const d = JSON.parse(json);
+      const info = d?.financeInfo ?? d;
+      const titles: any[] = info?.trTitleList ?? [];
+      const rows: any[] = info?.rowList ?? [];
+
+      if (titles.length && rows.length) {
+        const findRow = (...keywords: string[]) =>
+          rows.find((r: any) => keywords.some((k) => (r.title || '').includes(k)));
+        const revRow = findRow('매출액');
+        const opRow  = findRow('영업이익');
+        const niRow  = findRow('당기순이익', '순이익');
+        const epsRow = findRow('EPS');
+
+        const getVal = (row: any, key: string | undefined): number => {
+          if (!row || !key) return 0;
+          const raw = row.columns?.[key]?.value;
+          return raw != null && raw !== '' ? parseNum(raw) : 0;
+        };
+
+        // 예측치(isConsensus === 'Y') 제외, 최신 분기가 먼저 오도록 정렬 (YoY 계산용으로 여유있게 확보)
+        const actual = titles.filter((t: any) => t.isConsensus !== 'Y');
+        const ordered = actual.slice(-12).reverse();
+
+        const built = ordered.map((t: any, i: number) => {
+          const rawTitle: string = t.title || '';
+          const m = rawTitle.match(/(\d{4})\.(\d{1,2})/);
+          let quarter = rawTitle.replace(/\.$/, '');
+          if (m) {
+            const mm = parseInt(m[2], 10);
+            quarter = `${m[1]}Q${Math.ceil(mm / 3)}`;
+          }
+          const revenue = getVal(revRow, t.key);
+          const prevYearRevenue = getVal(revRow, ordered[i + 4]?.key);
+          return {
+            quarter,
+            revenue:         revenue * 1e8, // 억원 → 원
+            operatingProfit: getVal(opRow, t.key) * 1e8,
+            netIncome:       getVal(niRow, t.key) * 1e8,
+            eps:             getVal(epsRow, t.key),
+            revenueGrowth:   (ordered[i + 4] && revenue)
+              ? +(((revenue - prevYearRevenue) / Math.abs(prevYearRevenue || 1)) * 100).toFixed(1)
+              : undefined,
+          };
+        });
+
+        const result = built.slice(0, 8);
+        if (result.some((r) => r.revenue !== 0 || r.operatingProfit !== 0)) return result;
+      }
+    } catch { /* fallthrough to legacy HTML parsing */ }
+  }
+
+  // 2) 폴백: 구버전 HTML 테이블 파싱
+  return getKRQuarterlyLegacyHTML(code);
+}
+
+async function getKRQuarterlyLegacyHTML(code: string) {
   const html = await navFetch(`https://finance.naver.com/item/coinfo.naver?code=${code}&target=finsum_more`);
   if (!html) return [];
 
@@ -253,112 +384,107 @@ export async function getNaverFX() {
   return Object.keys(rates).length > 0 ? rates : null;
 }
 
-// ── 미국 주식: Yahoo Finance (Vercel에서 동작) ──
+// ── 미국 주식: Yahoo Finance ──
+// 참고: Yahoo는 2024년경부터 query1/query2 API에 crumb/cookie 인증을 요구하도록 정책을 바꿔,
+// 단순 fetch 호출은 401(Invalid Crumb)로 실패한다. `yahoo-finance2` 라이브러리가 이 인증
+// 핸드셰이크를 자동으로 처리해주므로 원시 fetch 대신 이 라이브러리를 사용한다.
 export async function getUSStock(ticker: string) {
-  const YF_HEADERS = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
-    'Accept': 'application/json',
-    'Referer': 'https://finance.yahoo.com/',
-  };
-
   try {
-    const [chartRes, summaryRes] = await Promise.all([
-      fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${ticker}?interval=1d&range=1d`, { headers: YF_HEADERS, cache: 'no-store' }),
-      fetch(`https://query1.finance.yahoo.com/v10/finance/quoteSummary/${ticker}?modules=summaryDetail,defaultKeyStatistics,assetProfile,price`, { headers: YF_HEADERS, cache: 'no-store' }),
-    ]);
+    const quote = await yahooFinance.quote(ticker);
+    if (!quote || quote.regularMarketPrice == null) return null;
 
-    const chart   = chartRes.ok   ? await chartRes.json()   : null;
-    const summary = summaryRes.ok ? await summaryRes.json() : null;
+    const price = quote.regularMarketPrice;
+    const prevClose = quote.regularMarketPreviousClose ?? price;
+    const change = quote.regularMarketChange != null
+      ? +quote.regularMarketChange.toFixed(2)
+      : +(price - prevClose).toFixed(2);
+    const changePct = quote.regularMarketChangePercent != null
+      ? +quote.regularMarketChangePercent.toFixed(2)
+      : (prevClose ? +((change / prevClose) * 100).toFixed(2) : 0);
 
-    const meta = chart?.chart?.result?.[0]?.meta;
-    if (!meta?.regularMarketPrice) return null;
-
-    const price    = meta.regularMarketPrice;
-    const prev     = meta.previousClose ?? price;
-    const change   = +(price - prev).toFixed(2);
-    const changePct = prev ? +((change/prev)*100).toFixed(2) : 0;
-
-    const r  = summary?.quoteSummary?.result?.[0] ?? {};
-    const sd = r.summaryDetail ?? {};
-    const ks = r.defaultKeyStatistics ?? {};
-    const ap = r.assetProfile ?? {};
-    const pr = r.price ?? {};
-
-    const mktCap = pr.marketCap?.raw ?? 0;
-    const per    = +(sd.trailingPE?.raw ?? ks.trailingPE?.raw ?? 0);
-    const pbr    = +(ks.priceToBook?.raw ?? 0);
-    const name   = pr.longName ?? pr.shortName ?? meta.shortName ?? ticker;
-    const sector = ap.sector ?? ap.industry ?? '';
+    let sector = '';
+    try {
+      const profile = await yahooFinance.quoteSummary(ticker, { modules: ['assetProfile'] });
+      sector = profile?.assetProfile?.sector || profile?.assetProfile?.industry || '';
+    } catch { /* 섹터 정보는 부가 정보이므로 실패해도 무시 */ }
 
     return {
       price, change, changePct,
-      name, sector, per, pbr,
-      marketCap: formatMarketCap(mktCap, 'USD'),
+      name:   quote.longName || quote.shortName || ticker,
+      sector,
+      per:    quote.trailingPE ?? 0,
+      pbr:    quote.priceToBook ?? 0,
+      marketCap: formatMarketCap(quote.marketCap ?? 0, 'USD'),
       currency: 'USD', isKR: false,
-      high52: meta.fiftyTwoWeekHigh ?? 0,
-      low52:  meta.fiftyTwoWeekLow  ?? 0,
+      high52: quote.fiftyTwoWeekHigh ?? 0,
+      low52:  quote.fiftyTwoWeekLow  ?? 0,
     };
-  } catch { return null; }
+  } catch (e) {
+    console.error('getUSStock error:', (e as Error).message);
+    return null;
+  }
 }
 
 // ── 미국 주식 분기 실적 ──
 export async function getUSQuarterly(ticker: string) {
-  const YF_HEADERS = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
-    'Accept': 'application/json',
-    'Referer': 'https://finance.yahoo.com/',
-  };
   try {
-    const res = await fetch(
-      `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${ticker}?modules=incomeStatementHistoryQuarterly,earningsHistory`,
-      { headers: YF_HEADERS, cache: 'no-store' }
-    );
-    if (!res.ok) return [];
-    const data = await res.json();
-    const r = data?.quoteSummary?.result?.[0] ?? {};
-    const stmts: any[] = r.incomeStatementHistoryQuarterly?.incomeStatementHistory ?? [];
-    const epsHist: any[] = r.earningsHistory?.history ?? [];
-    const epsMap: Record<string,number> = {};
-    epsHist.forEach((e:any) => { if (e.period && e.epsActual?.raw != null) epsMap[e.period] = e.epsActual.raw; });
+    const summary = await yahooFinance.quoteSummary(ticker, {
+      modules: ['incomeStatementHistoryQuarterly', 'earningsHistory'],
+    });
+    const stmts: any[] = summary?.incomeStatementHistoryQuarterly?.incomeStatementHistory ?? [];
+    const epsHistory: any[] = summary?.earningsHistory?.history ?? [];
 
-    return stmts.slice(0,8).map((s:any, i:number, arr:any[]) => {
-      const date = s.endDate?.fmt ?? '';
-      const d    = new Date(date);
-      const q    = `${d.getFullYear()}Q${Math.ceil((d.getMonth()+1)/3)}`;
-      const rev  = s.totalRevenue?.raw ?? 0;
-      const prev = arr[i+4]?.totalRevenue?.raw;
+    return stmts.slice(0, 8).map((s: any, i: number, arr: any[]) => {
+      const date = s.endDate ? new Date(s.endDate) : new Date();
+      const q = `${date.getFullYear()}Q${Math.ceil((date.getMonth() + 1) / 3)}`;
+      const rev = s.totalRevenue ?? 0;
+      const prevYearRev = arr[i + 4]?.totalRevenue;
       return {
-        quarter:         q,
-        revenue:         rev,
-        operatingProfit: s.operatingIncome?.raw ?? 0,
-        netIncome:       s.netIncome?.raw       ?? 0,
-        eps:             epsMap[date]            ?? 0,
-        revenueGrowth:   (prev && rev) ? +((rev-prev)/Math.abs(prev)*100).toFixed(1) : undefined,
+        quarter: q,
+        revenue: rev,
+        operatingProfit: s.operatingIncome ?? 0,
+        netIncome: s.netIncome ?? 0,
+        eps: findClosestEps(epsHistory, date),
+        revenueGrowth: (prevYearRev && rev)
+          ? +(((rev - prevYearRev) / Math.abs(prevYearRev)) * 100).toFixed(1)
+          : undefined,
       };
     });
-  } catch { return []; }
+  } catch (e) {
+    console.error('getUSQuarterly error:', (e as Error).message);
+    return [];
+  }
+}
+
+// 분기 종료일(endDate)과 가장 가까운 EPS 발표 기록을 매칭 (기존 코드는 문자열 비교라 항상 실패했음)
+function findClosestEps(epsHistory: any[], targetDate: Date): number {
+  let closest = 0;
+  let minDiff = Infinity;
+  for (const e of epsHistory) {
+    if (e?.quarter && e.epsActual != null) {
+      const diff = Math.abs(new Date(e.quarter).getTime() - targetDate.getTime());
+      if (diff < minDiff) { minDiff = diff; closest = e.epsActual; }
+    }
+  }
+  return closest;
 }
 
 // ── 뉴스 (Yahoo Finance) ──
 export async function getUSNews(ticker: string, name: string) {
-  const YF_HEADERS = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-    'Accept': 'application/json',
-    'Referer': 'https://finance.yahoo.com/',
-  };
   try {
-    const res = await fetch(
-      `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(name)}&newsCount=8&quotesCount=0`,
-      { headers: YF_HEADERS, cache: 'no-store' }
-    );
-    if (!res.ok) return [];
-    const data = await res.json();
-    return (data?.news ?? []).slice(0,5).map((n:any) => ({
-      date:  new Date((n.providerPublishTime ?? Date.now()/1000)*1000).toISOString().split('T')[0],
+    const result = await yahooFinance.search(name || ticker, { newsCount: 8, quotesCount: 0 } as any);
+    const news: any[] = (result?.news ?? []) as any[];
+    return news.slice(0, 5).map((n: any) => ({
+      date: n.providerPublishTime
+        ? new Date(n.providerPublishTime).toISOString().split('T')[0]
+        : new Date().toISOString().split('T')[0],
       title: n.title ?? '',
       sentiment: sentimentOf(n.title ?? ''),
     }));
-  } catch { return []; }
+  } catch (e) {
+    console.error('getUSNews error:', (e as Error).message);
+    return [];
+  }
 }
 
 // ── WTI 원유 (Yahoo Finance CL=F) ──

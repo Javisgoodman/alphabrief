@@ -10,7 +10,7 @@ export async function POST(req: NextRequest) {
   const { company } = await req.json();
   if (!company?.trim()) return NextResponse.json({ error: '기업명을 입력해주세요.' }, { status: 400 });
 
-  const { code, isKR } = resolveTicker(company);
+  const { code, isKR } = await resolveTicker(company);
 
   try {
     if (isKR) {
