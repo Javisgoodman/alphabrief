@@ -3,6 +3,7 @@ import {
   resolveTicker,
   getKRStock, getKRQuarterly, getKRNews,
   getUSStock, getUSQuarterly, getUSNews,
+  hasFinnhubKey,
   sentimentOf, predictWeekly,
 } from '@/lib/naver-scraper';
 
@@ -55,7 +56,13 @@ export async function POST(req: NextRequest) {
       });
 
     } else {
-      // ── 미국 주식: Yahoo Finance ──
+      // ── 미국 주식: Finnhub ──
+      if (!hasFinnhubKey()) {
+        return NextResponse.json({
+          error: 'FINNHUB_API_KEY가 설정되어 있지 않습니다.\nfinnhub.io에서 무료 키를 발급받아 .env.local(로컬) 및 Vercel 환경변수에 등록해주세요.',
+        }, { status: 500 });
+      }
+
       const [basic, quarterly, news] = await Promise.all([
         getUSStock(code),
         getUSQuarterly(code),
@@ -86,11 +93,11 @@ export async function POST(req: NextRequest) {
         fiftyTwoWeekLow:  basic.low52,
         quarterlyResults: quarterly,
         upcomingEvents: [
-          { date: '확인 필요', event: '실적 발표 일정 → finance.yahoo.com' },
+          { date: '확인 필요', event: `실적 발표 일정 → finnhub.io/quote/${code}` },
         ],
         recentNews:      news,
         weeklyPrediction: prediction,
-        dataSource:      'Yahoo Finance (실시간)',
+        dataSource:      'Finnhub (실시간)',
         fetchedAt:       new Date().toISOString(),
       });
     }

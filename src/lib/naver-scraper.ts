@@ -1,8 +1,7 @@
 /**
- * 네이버 금융 스크래퍼
- * Vercel 서버사이드에서 실행 — 네이버 금융 HTML/JSON 파싱
+ * 네이버 금융 스크래퍼 + 해외주식(Finnhub/SEC EDGAR)
+ * Vercel 서버사이드에서 실행
  */
-import yahooFinance from 'yahoo-finance2';
 
 const NAV_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -76,6 +75,46 @@ function parseNum(v: unknown): number {
   return s ? parseFloat(s[0]) : 0;
 }
 
+// ── Finnhub API 공통 ──
+const FINNHUB_BASE = 'https://finnhub.io/api/v1';
+
+function finnhubKey(): string | null {
+  return process.env.FINNHUB_API_KEY || null;
+}
+
+async function finnhubFetch(path: string, params: Record<string, string> = {}): Promise<any | null> {
+  const key = finnhubKey();
+  if (!key) {
+    console.error('FINNHUB_API_KEY 환경변수가 설정되어 있지 않습니다.');
+    return null;
+  }
+  try {
+    const qs = new URLSearchParams({ ...params, token: key }).toString();
+    const res = await fetch(`${FINNHUB_BASE}${path}?${qs}`, { cache: 'no-store' });
+    if (!res.ok) {
+      console.error(`Finnhub ${path} 요청 실패: ${res.status}`);
+      return null;
+    }
+    return await res.json();
+  } catch (e) {
+    console.error(`Finnhub ${path} 오류:`, (e as Error).message);
+    return null;
+  }
+}
+
+// Finnhub 종목 검색 — 회사 영문명("apple" 등)도 티커로 변환
+async function finnhubSearchTicker(query: string): Promise<string | null> {
+  const data = await finnhubFetch('/search', { q: query });
+  const results: any[] = data?.result ?? [];
+  // "BRK.A" 같은 미국식 클래스 주식은 허용하되, ".KS" ".T" 같은 해외 거래소 접미사는 제외
+  const isUSStyle = (sym: string) => {
+    const parts = String(sym).split('.');
+    return parts.length === 1 || (parts.length === 2 && /^[A-Z]$/.test(parts[1]));
+  };
+  const match = results.find((r: any) => r.type === 'Common Stock' && r.symbol && isUSStyle(r.symbol));
+  return match?.symbol ?? null;
+}
+
 // 네이버 종목명 자동완성 — KR_MAP에 없는 임의의 한글 종목명도 코드로 변환
 async function naverAutoComplete(query: string): Promise<{ code: string; name: string } | null> {
   try {
@@ -88,18 +127,6 @@ async function naverAutoComplete(query: string): Promise<{ code: string; name: s
     const items: any[] = d?.result?.items ?? [];
     const stock = items.find((it: any) => it.code && /^\d{6}$/.test(it.code));
     return stock ? { code: stock.code, name: stock.name ?? query } : null;
-  } catch { return null; }
-}
-
-// Yahoo Finance 종목 검색 — 회사 영문명("apple" 등)도 티커로 변환
-async function yahooSearchTicker(query: string): Promise<string | null> {
-  try {
-    const result = await yahooFinance.search(query, { quotesCount: 5, newsCount: 0 } as any);
-    const quotes = (result?.quotes ?? []) as any[];
-    const match = quotes.find(
-      (q) => q.isYahooFinance && (q.quoteType === 'EQUITY' || q.quoteType === 'ETF') && q.symbol
-    );
-    return match?.symbol ?? null;
   } catch { return null; }
 }
 
@@ -124,10 +151,10 @@ export async function resolveTicker(input: string): Promise<{ code: string; isKR
   // 4) 잘 알려진 미국 티커 목록에 있으면 즉시 처리
   if (US_TICKERS.has(upper)) return { code: upper, isKR: false };
 
-  // 5) 영문 입력 → Yahoo Finance 검색으로 티커 확정 (예: "apple" → AAPL)
+  // 5) 영문 입력 → Finnhub 검색으로 티커 확정 (예: "apple" → AAPL)
   if (/[a-zA-Z]/.test(trimmed)) {
-    const yTicker = await yahooSearchTicker(trimmed);
-    if (yTicker) return { code: yTicker, isKR: false };
+    const ticker = await finnhubSearchTicker(trimmed);
+    if (ticker) return { code: ticker, isKR: false };
   }
 
   // 6) 짧은 영문 대문자 조합이면 티커로 간주
@@ -384,40 +411,44 @@ export async function getNaverFX() {
   return Object.keys(rates).length > 0 ? rates : null;
 }
 
-// ── 미국 주식: Yahoo Finance ──
-// 참고: Yahoo는 2024년경부터 query1/query2 API에 crumb/cookie 인증을 요구하도록 정책을 바꿔,
-// 단순 fetch 호출은 401(Invalid Crumb)로 실패한다. `yahoo-finance2` 라이브러리가 이 인증
-// 핸드셰이크를 자동으로 처리해주므로 원시 fetch 대신 이 라이브러리를 사용한다.
+export function hasFinnhubKey(): boolean {
+  return !!process.env.FINNHUB_API_KEY;
+}
+
+// ── 미국 주식: Finnhub ──
+// 참고: Yahoo 비공식 API는 Vercel 등 클라우드/서버리스 IP를 자주 차단해 신뢰할 수 없었다.
+// Finnhub은 공식 발급 API 키 기반이라 이런 차단 문제가 없다.
 export async function getUSStock(ticker: string) {
   try {
-    const quote = await yahooFinance.quote(ticker);
-    if (!quote || quote.regularMarketPrice == null) return null;
+    const quote = await finnhubFetch('/quote', { symbol: ticker });
+    // Finnhub은 존재하지 않는 티커도 200과 함께 전부 0인 객체를 반환하므로 c===0이면 미존재로 간주
+    if (!quote || !quote.c) return null;
 
-    const price = quote.regularMarketPrice;
-    const prevClose = quote.regularMarketPreviousClose ?? price;
-    const change = quote.regularMarketChange != null
-      ? +quote.regularMarketChange.toFixed(2)
-      : +(price - prevClose).toFixed(2);
-    const changePct = quote.regularMarketChangePercent != null
-      ? +quote.regularMarketChangePercent.toFixed(2)
-      : (prevClose ? +((change / prevClose) * 100).toFixed(2) : 0);
+    const price = quote.c;
+    const change = quote.d ?? 0;
+    const changePct = quote.dp ?? 0;
 
-    let sector = '';
-    try {
-      const profile = await yahooFinance.quoteSummary(ticker, { modules: ['assetProfile'] });
-      sector = profile?.assetProfile?.sector || profile?.assetProfile?.industry || '';
-    } catch { /* 섹터 정보는 부가 정보이므로 실패해도 무시 */ }
+    const [profile, metricData] = await Promise.all([
+      finnhubFetch('/stock/profile2', { symbol: ticker }),
+      finnhubFetch('/stock/metric', { symbol: ticker, metric: 'all' }),
+    ]);
+
+    const m = metricData?.metric ?? {};
+    const per = m.peBasicExclExtraTTM ?? m.peExclExtraTTM ?? m.peTTM ?? 0;
+    const pbr = m.pbQuarterly ?? m.pbAnnual ?? 0;
+    const high52 = m['52WeekHigh'] ?? 0;
+    const low52 = m['52WeekLow'] ?? 0;
+    const marketCapMillion = profile?.marketCapitalization ?? 0; // Finnhub 단위: 백만 달러
 
     return {
       price, change, changePct,
-      name:   quote.longName || quote.shortName || ticker,
-      sector,
-      per:    quote.trailingPE ?? 0,
-      pbr:    quote.priceToBook ?? 0,
-      marketCap: formatMarketCap(quote.marketCap ?? 0, 'USD'),
+      name:   profile?.name || ticker,
+      sector: profile?.finnhubIndustry || '',
+      per:    per || 0,
+      pbr:    pbr || 0,
+      marketCap: formatMarketCap(marketCapMillion * 1e6, 'USD'),
       currency: 'USD', isKR: false,
-      high52: quote.fiftyTwoWeekHigh ?? 0,
-      low52:  quote.fiftyTwoWeekLow  ?? 0,
+      high52, low52,
     };
   } catch (e) {
     console.error('getUSStock error:', (e as Error).message);
@@ -425,61 +456,132 @@ export async function getUSStock(ticker: string) {
   }
 }
 
-// ── 미국 주식 분기 실적 ──
+// ── SEC EDGAR (미국 증권거래위원회 공식 무료 API, 키 불필요) ──
+// Finnhub 무료 티어는 "Financials as Reported"(분기 재무제표)를 포함하지 않으므로,
+// 분기 매출/영업이익/순이익은 SEC의 XBRL 공시 데이터에서 직접 가져온다.
+const SEC_HEADERS = { 'User-Agent': 'AlphaBrief-Dashboard contact@alphabrief.app' };
+
+let tickerCikCache: Record<string, string> | null = null;
+async function getCik(ticker: string): Promise<string | null> {
+  try {
+    if (!tickerCikCache) {
+      const res = await fetch('https://www.sec.gov/files/company_tickers.json', {
+        headers: SEC_HEADERS,
+        cache: 'no-store',
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const map: Record<string, string> = {};
+      Object.values(data as Record<string, any>).forEach((row: any) => {
+        if (row?.ticker) map[String(row.ticker).toUpperCase()] = String(row.cik_str).padStart(10, '0');
+      });
+      tickerCikCache = map;
+    }
+    return tickerCikCache[ticker.toUpperCase()] ?? null;
+  } catch { return null; }
+}
+
+async function secConcept(cik: string, tags: string[]): Promise<any[]> {
+  for (const tag of tags) {
+    try {
+      const res = await fetch(`https://data.sec.gov/api/xbrl/companyconcept/CIK${cik}/us-gaap/${tag}.json`, {
+        headers: SEC_HEADERS,
+        cache: 'no-store',
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const entries: any[] = data?.units?.USD ?? [];
+      if (entries.length) return entries;
+    } catch { /* 다음 태그 시도 */ }
+  }
+  return [];
+}
+
+// SEC XBRL 데이터에는 3개월/6개월/9개월/12개월 누적치가 섞여 있으므로
+// 구간 길이가 약 3개월(80~100일)인 항목만 골라 "단일 분기" 수치로 사용한다.
+function quarterlyEntries(entries: any[]) {
+  const seen = new Map<string, any>();
+  for (const e of entries) {
+    if (!e.start || !e.end || e.val == null) continue;
+    const days = (new Date(e.end).getTime() - new Date(e.start).getTime()) / 86400000;
+    if (days < 80 || days > 100) continue;
+    const prev = seen.get(e.end);
+    if (!prev || (e.filed && prev.filed && e.filed > prev.filed)) seen.set(e.end, e);
+  }
+  return Array.from(seen.values()).sort((a, b) => String(b.end).localeCompare(String(a.end)));
+}
+
+// ── 미국 주식 분기 실적 (매출/영업이익/순이익: SEC EDGAR, EPS: Finnhub) ──
 export async function getUSQuarterly(ticker: string) {
   try {
-    const summary = await yahooFinance.quoteSummary(ticker, {
-      modules: ['incomeStatementHistoryQuarterly', 'earningsHistory'],
-    });
-    const stmts: any[] = summary?.incomeStatementHistoryQuarterly?.incomeStatementHistory ?? [];
-    const epsHistory: any[] = summary?.earningsHistory?.history ?? [];
+    const cik = await getCik(ticker);
+    if (!cik) return [];
 
-    return stmts.slice(0, 8).map((s: any, i: number, arr: any[]) => {
-      const date = s.endDate ? new Date(s.endDate) : new Date();
-      const q = `${date.getFullYear()}Q${Math.ceil((date.getMonth() + 1) / 3)}`;
-      const rev = s.totalRevenue ?? 0;
-      const prevYearRev = arr[i + 4]?.totalRevenue;
+    const [revRaw, opRaw, niRaw, earningsData] = await Promise.all([
+      secConcept(cik, ['Revenues', 'RevenueFromContractWithCustomerExcludingAssessedTax', 'SalesRevenueNet']),
+      secConcept(cik, ['OperatingIncomeLoss']),
+      secConcept(cik, ['NetIncomeLoss', 'ProfitLoss']),
+      finnhubFetch('/stock/earnings', { symbol: ticker }),
+    ]);
+
+    const revQ = quarterlyEntries(revRaw);
+    if (!revQ.length) return [];
+    const opQ = quarterlyEntries(opRaw);
+    const niQ = quarterlyEntries(niRaw);
+    const epsHistory: any[] = Array.isArray(earningsData) ? earningsData : [];
+
+    const findByEnd = (list: any[], end: string) => list.find((e) => e.end === end)?.val ?? 0;
+    const findEps = (endDate: string): number => {
+      let closest = 0, minDiff = Infinity;
+      const target = new Date(endDate).getTime();
+      for (const e of epsHistory) {
+        if (e?.period && e.actual != null) {
+          const diff = Math.abs(new Date(e.period).getTime() - target);
+          if (diff < minDiff) { minDiff = diff; closest = e.actual; }
+        }
+      }
+      return closest;
+    };
+
+    const top = revQ.slice(0, 12); // YoY 성장률 계산 여유분 확보 후 8개만 반환
+    const built = top.map((e: any, i: number) => {
+      const d = new Date(e.end);
+      const quarter = `${d.getFullYear()}Q${Math.ceil((d.getMonth() + 1) / 3)}`;
+      const revenue = e.val ?? 0;
+      const prevYearRev = top[i + 4]?.val;
       return {
-        quarter: q,
-        revenue: rev,
-        operatingProfit: s.operatingIncome ?? 0,
-        netIncome: s.netIncome ?? 0,
-        eps: findClosestEps(epsHistory, date),
-        revenueGrowth: (prevYearRev && rev)
-          ? +(((rev - prevYearRev) / Math.abs(prevYearRev)) * 100).toFixed(1)
+        quarter,
+        revenue,
+        operatingProfit: findByEnd(opQ, e.end),
+        netIncome: findByEnd(niQ, e.end),
+        eps: findEps(e.end),
+        revenueGrowth: (top[i + 4] && revenue)
+          ? +(((revenue - prevYearRev) / Math.abs(prevYearRev)) * 100).toFixed(1)
           : undefined,
       };
     });
+
+    return built.slice(0, 8);
   } catch (e) {
     console.error('getUSQuarterly error:', (e as Error).message);
     return [];
   }
 }
 
-// 분기 종료일(endDate)과 가장 가까운 EPS 발표 기록을 매칭 (기존 코드는 문자열 비교라 항상 실패했음)
-function findClosestEps(epsHistory: any[], targetDate: Date): number {
-  let closest = 0;
-  let minDiff = Infinity;
-  for (const e of epsHistory) {
-    if (e?.quarter && e.epsActual != null) {
-      const diff = Math.abs(new Date(e.quarter).getTime() - targetDate.getTime());
-      if (diff < minDiff) { minDiff = diff; closest = e.epsActual; }
-    }
-  }
-  return closest;
-}
-
-// ── 뉴스 (Yahoo Finance) ──
-export async function getUSNews(ticker: string, name: string) {
+// ── 뉴스 (Finnhub) ──
+export async function getUSNews(ticker: string, _name: string) {
   try {
-    const result = await yahooFinance.search(name || ticker, { newsCount: 8, quotesCount: 0 } as any);
-    const news: any[] = (result?.news ?? []) as any[];
+    const to = new Date();
+    const from = new Date(to.getTime() - 14 * 24 * 60 * 60 * 1000);
+    const fmt = (d: Date) => d.toISOString().split('T')[0];
+    const data = await finnhubFetch('/company-news', { symbol: ticker, from: fmt(from), to: fmt(to) });
+    const news: any[] = Array.isArray(data) ? data : [];
     return news.slice(0, 5).map((n: any) => ({
-      date: n.providerPublishTime
-        ? new Date(n.providerPublishTime).toISOString().split('T')[0]
+      date: n.datetime
+        ? new Date(n.datetime * 1000).toISOString().split('T')[0]
         : new Date().toISOString().split('T')[0],
-      title: n.title ?? '',
-      sentiment: sentimentOf(n.title ?? ''),
+      title: n.headline ?? '',
+      sentiment: sentimentOf(n.headline ?? ''),
     }));
   } catch (e) {
     console.error('getUSNews error:', (e as Error).message);

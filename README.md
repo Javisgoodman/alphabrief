@@ -1,5 +1,14 @@
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
+## 환경변수
+
+`.env.example`을 `.env.local`로 복사한 뒤 값을 채워주세요.
+
+- `FINNHUB_API_KEY` (필수, 해외 주식 검색용) — https://finnhub.io 에서 무료 발급
+- `ANTHROPIC_API_KEY` (선택) — 없으면 규칙 기반 분석으로 자동 폴백
+
+Vercel에 배포할 때도 프로젝트 설정 → Environment Variables에 동일하게 등록해야 합니다.
+
 ## Getting Started
 
 First, run the development server:
