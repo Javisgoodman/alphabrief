@@ -481,20 +481,27 @@ async function getCik(ticker: string): Promise<string | null> {
   } catch { return null; }
 }
 
+// 기업은 회계 태그(us-gaap 개념)를 시간이 지나며 바꾸는 경우가 많다
+// (예: 애플은 ASC606 도입 후 SalesRevenueNet → RevenueFromContractWithCustomerExcludingAssessedTax로 전환).
+// 예전에는 첫 번째로 데이터가 있는 태그 하나만 사용했기 때문에, 오래된 태그에 소량의
+// 과거 데이터만 남아있어도 그것을 최신 데이터인 것처럼 반환해 2017~2018년치가 표시되는
+// 버그가 있었다. 이제는 모든 후보 태그를 병렬로 조회한 뒤 결과를 합쳐서, 태그 전환 시점과
+// 무관하게 최신 분기까지의 전체 이력을 확보한다.
 async function secConcept(cik: string, tags: string[]): Promise<any[]> {
-  for (const tag of tags) {
+  const results = await Promise.all(tags.map(async (tag) => {
     try {
       const res = await fetch(`https://data.sec.gov/api/xbrl/companyconcept/CIK${cik}/us-gaap/${tag}.json`, {
         headers: SEC_HEADERS,
         cache: 'no-store',
       });
-      if (!res.ok) continue;
+      if (!res.ok) return [];
       const data = await res.json();
-      const entries: any[] = data?.units?.USD ?? [];
-      if (entries.length) return entries;
-    } catch { /* 다음 태그 시도 */ }
-  }
-  return [];
+      return (data?.units?.USD ?? []) as any[];
+    } catch {
+      return [];
+    }
+  }));
+  return results.flat();
 }
 
 // SEC XBRL 데이터에는 3개월/6개월/9개월/12개월 누적치가 섞여 있으므로

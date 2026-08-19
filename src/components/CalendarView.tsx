@@ -6,6 +6,14 @@ const IC = { high:'#ff6b6b', medium:'#f5a623', low:'var(--text-muted)' };
 const IL = { high:'고영향', medium:'중영향', low:'저영향' };
 const FL: Record<string,string> = { US:'🇺🇸', EU:'🇪🇺', KR:'🇰🇷', JP:'🇯🇵', CN:'🇨🇳', INT:'🌍' };
 
+// 예상치 대비 실제치가 높으면 초록, 낮으면 빨강으로 표시 (숫자 비교 불가하면 기본색)
+const actualColor = (actual?: string, forecast?: string): string => {
+  if (!actual || !forecast) return 'var(--text-primary)';
+  const a = parseFloat(actual), f = parseFloat(forecast);
+  if (Number.isNaN(a) || Number.isNaN(f) || a === f) return 'var(--text-primary)';
+  return a > f ? '#4cd97b' : '#ff6b6b';
+};
+
 const fmtDate = (s: string) => {
   const d = new Date(s + 'T12:00:00');
   return `${d.getMonth()+1}/${d.getDate()}(${['일','월','화','수','목','금','토'][d.getDay()]})`;
@@ -82,8 +90,17 @@ export default function CalendarView() {
                       </div>
                       <div style={{ fontSize:11, color:'var(--text-muted)', fontFamily:'var(--font-mono)', marginTop:2 }}>
                         {ev.time} KST{ev.previous && ` · 이전 ${ev.previous}`}{ev.forecast && ` · 예상 ${ev.forecast}`}
+                        {ev.released && ev.actual && (
+                          <> · 실제 <span style={{ color: actualColor(ev.actual, ev.forecast), fontWeight:700 }}>{ev.actual}</span></>
+                        )}
                       </div>
                     </div>
+                    {ev.released && ev.actual && (
+                      <span style={{
+                        fontSize:10, fontWeight:700, padding:'3px 9px', borderRadius:20, flexShrink:0,
+                        background:'rgba(120,120,120,0.15)', color:'var(--text-secondary)',
+                      }}>발표완료</span>
+                    )}
                     <span style={{
                       fontSize:10, fontWeight:700, padding:'3px 9px', borderRadius:20, flexShrink:0,
                       background:`${IC[ev.impact]}22`, color:IC[ev.impact],
