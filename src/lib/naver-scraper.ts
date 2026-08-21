@@ -17,6 +17,13 @@ const JSON_HEADERS = {
   'Accept': 'application/json, text/plain, */*',
 };
 
+// stock.naver.com 계열(신버전 폴링 API)은 finance.naver.com과 별도 호스트라 Referer를 맞춰준다
+const STOCK_NAVER_HEADERS = {
+  ...NAV_HEADERS,
+  'Referer': 'https://stock.naver.com/',
+  'Accept': 'application/json, text/plain, */*',
+};
+
 async function navFetch(url: string, json = false): Promise<string | null> {
   try {
     const res = await fetch(url, {
@@ -223,6 +230,34 @@ export async function getKRStock(code: string) {
   return { price, change, changePct, name, marketCap, per, pbr, currency: 'KRW', isKR: true };
 }
 
+// ── 넥스트레이드(NXT) 당일 시세 ──
+// KRX와 별도로 운영되는 대체거래소(ATS)로, 국내 정규장 시간 전후(08:00~09:00, 15:30~20:00 등)에도
+// 거래가 이어진다. stock.naver.com의 폴링 API를 사용하며, 해당 종목이 NXT에서 거래되지 않으면
+// null을 반환한다.
+export async function getKRStockNXT(code: string) {
+  try {
+    const res = await fetch(
+      `https://stock.naver.com/api/polling/domestic/NXT/stock?itemCodes=${code}`,
+      { headers: STOCK_NAVER_HEADERS, cache: 'no-store' }
+    );
+    if (!res.ok) return null;
+    const json = await res.json();
+    const rows: any[] = Array.isArray(json) ? json : (json?.datas ?? []);
+    const row = rows?.[0];
+    if (!row) return null;
+
+    const price = parseNum(row.closePrice ?? row.nowVal ?? row.price);
+    if (!price) return null;
+    const change = parseNum(row.compareToPreviousClosePrice ?? row.compareToPreviousPrice ?? row.diff);
+    const changePct = parseNum(row.fluctuationsRatio ?? row.fluctuationRate ?? row.changeRate);
+
+    return { price, change, changePct };
+  } catch (e) {
+    console.error('getKRStockNXT error:', (e as Error).message);
+    return null;
+  }
+}
+
 // ── 네이버 금융: 분기 실적 ──
 export async function getKRQuarterly(code: string) {
   // 1) 모바일 재무 API — 구조화된 JSON (우선 사용)
@@ -248,8 +283,24 @@ export async function getKRQuarterly(code: string) {
           return raw != null && raw !== '' ? parseNum(raw) : 0;
         };
 
-        // 예측치(isConsensus === 'Y') 제외, 최신 분기가 먼저 오도록 정렬 (YoY 계산용으로 여유있게 확보)
-        const actual = titles.filter((t: any) => t.isConsensus !== 'Y');
+        // 예측치(isConsensus === 'Y') 중 "아직 끝나지 않은 미래 분기"만 제외한다.
+        // 네이버는 이미 종료된 분기라도 정식 수치가 확정되기 전까지 isConsensus 플래그를
+        // 곧바로 내리지 않는 경우가 많아, 이 플래그만으로 거르면 "이미 잠정실적을 발표한
+        // 분기"가 화면에서 통째로 빠지는 문제가 있었다. 분기 종료일이 오늘보다 과거/오늘이면
+        // (즉 실제로 발표될 시점이 지났으면) isConsensus 여부와 무관하게 포함시킨다.
+        const now = new Date();
+        const quarterEndDate = (rawTitle: string): Date | null => {
+          const m = rawTitle.match(/(\d{4})\.(\d{1,2})/);
+          if (!m) return null;
+          const year = parseInt(m[1], 10);
+          const month = parseInt(m[2], 10); // 분기 마지막 달 (3/6/9/12)
+          return new Date(year, month, 0); // 해당 월의 마지막 날
+        };
+        const actual = titles.filter((t: any) => {
+          if (t.isConsensus !== 'Y') return true;
+          const end = quarterEndDate(t.title || '');
+          return !!end && end.getTime() <= now.getTime();
+        });
         const ordered = actual.slice(-12).reverse();
 
         const built = ordered.map((t: any, i: number) => {
@@ -271,6 +322,9 @@ export async function getKRQuarterly(code: string) {
             revenueGrowth:   (ordered[i + 4] && revenue)
               ? +(((revenue - prevYearRevenue) / Math.abs(prevYearRevenue || 1)) * 100).toFixed(1)
               : undefined,
+            // 정식 확정 전 잠정치일 가능성이 있는 분기(이미 발표는 됐지만 isConsensus 플래그가
+            // 아직 'Y'로 남아있는 경우) — 프론트에서 "잠정치" 표시에 사용
+            isPreliminary:   t.isConsensus === 'Y',
           };
         });
 
@@ -334,6 +388,7 @@ async function getKRQuarterlyLegacyHTML(code: string) {
       netIncome:       (netIncomes[i] ?? 0) * 1e8,
       eps:             0,
       revenueGrowth:   undefined,
+      isPreliminary:   false,
     });
   }
   return results;

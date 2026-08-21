@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   resolveTicker,
-  getKRStock, getKRQuarterly, getKRNews,
+  getKRStock, getKRQuarterly, getKRNews, getKRStockNXT,
   getUSStock, getUSQuarterly, getUSNews,
   hasFinnhubKey,
   sentimentOf, predictWeekly,
@@ -16,10 +16,11 @@ export async function POST(req: NextRequest) {
   try {
     if (isKR) {
       // ── 한국 주식: 네이버 금융 ──
-      const [basic, quarterly, news] = await Promise.all([
+      const [basic, quarterly, news, nxt] = await Promise.all([
         getKRStock(code),
         getKRQuarterly(code),
         getKRNews(code),
+        getKRStockNXT(code),
       ]);
 
       if (!basic.price) {
@@ -44,6 +45,9 @@ export async function POST(req: NextRequest) {
         priceChangePct:  basic.changePct,
         fiftyTwoWeekHigh: 0,
         fiftyTwoWeekLow:  0,
+        nxtPrice:        nxt?.price ?? null,
+        nxtChange:       nxt?.change ?? null,
+        nxtChangePct:    nxt?.changePct ?? null,
         quarterlyResults: quarterly,
         upcomingEvents: [
           { date: '공시 확인', event: '실적 발표 일정 → dart.fss.or.kr' },
@@ -91,6 +95,9 @@ export async function POST(req: NextRequest) {
         priceChangePct:  basic.changePct,
         fiftyTwoWeekHigh: basic.high52,
         fiftyTwoWeekLow:  basic.low52,
+        nxtPrice:        null,
+        nxtChange:       null,
+        nxtChangePct:    null,
         quarterlyResults: quarterly,
         upcomingEvents: [
           { date: '확인 필요', event: `실적 발표 일정 → finnhub.io/quote/${code}` },

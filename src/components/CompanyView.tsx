@@ -6,12 +6,14 @@ import { Search, ExternalLink, TrendingUp, TrendingDown, Minus, RefreshCw } from
 interface QResult {
   quarter: string; revenue: number; operatingProfit: number;
   netIncome: number; eps: number; revenueGrowth?: number;
+  isPreliminary?: boolean;
 }
 interface CompanyData {
   name: string; ticker: string; exchange: string; sector: string;
   currency: string; per: number; pbr: number; marketCap: string;
   currentPrice: number; priceChange: number; priceChangePct: number;
   fiftyTwoWeekHigh?: number; fiftyTwoWeekLow?: number;
+  nxtPrice?: number | null; nxtChange?: number | null; nxtChangePct?: number | null;
   quarterlyResults: QResult[];
   upcomingEvents: { date: string; event: string }[];
   recentNews: { date: string; title: string; sentiment: 'positive'|'negative'|'neutral' }[];
@@ -81,12 +83,13 @@ function scaleValues(results: QResult[], currency: string) {
     if (maxRev >= 1e12)      { scale = 1e9;  unit = '(B$)'; }
   }
   const data = results.slice().reverse().map(r => ({
-    name: r.quarter,
+    name: r.quarter + (r.isPreliminary ? '*' : ''),
     매출:        scale > 1 ? +(r.revenue / scale).toFixed(1) : r.revenue,
     영업이익:    scale > 1 ? +(r.operatingProfit / scale).toFixed(1) : r.operatingProfit,
     순이익:      scale > 1 ? +(r.netIncome / scale).toFixed(1) : r.netIncome,
     EPS:         r.eps,
     YoY:         r.revenueGrowth,
+    isPreliminary: r.isPreliminary,
   }));
   return { data, unit, scale };
 }
@@ -203,6 +206,19 @@ export default function CompanyView() {
                 <div style={{ fontSize:14, fontFamily:'var(--font-mono)', marginTop:3, color:priceUp?'#34d9a8':'#ff6b6b', fontWeight:600 }}>
                   {priceUp?'▲':'▼'} {Math.abs(data.priceChange).toLocaleString(undefined,{maximumFractionDigits:2})} ({priceUp?'+':''}{data.priceChangePct.toFixed(2)}%)
                 </div>
+                {!!data.nxtPrice && (
+                  <div style={{ display:'flex', alignItems:'center', gap:6, justifyContent:'flex-end', marginTop:8 }}>
+                    <span style={{ fontSize:10, fontWeight:700, padding:'2px 7px', borderRadius:5, background:'rgba(91,143,255,0.14)', color:'var(--accent)' }}>NXT</span>
+                    <span style={{ fontSize:16, fontFamily:'var(--font-mono)', fontWeight:700, color:'var(--text-primary)' }}>
+                      {fmtPrice(data.nxtPrice, currency)}
+                    </span>
+                    {data.nxtChangePct != null && (
+                      <span style={{ fontSize:12, fontFamily:'var(--font-mono)', color:(data.nxtChangePct ?? 0) >= 0 ? '#34d9a8' : '#ff6b6b', fontWeight:600 }}>
+                        {(data.nxtChangePct ?? 0) >= 0 ? '▲' : '▼'} {Math.abs(data.nxtChangePct ?? 0).toFixed(2)}%
+                      </span>
+                    )}
+                  </div>
+                )}
                 <div style={{ fontSize:11, color:'var(--text-muted)', marginTop:6, display:'flex', alignItems:'center', gap:6, justifyContent:'flex-end' }}>
                   <span style={{ color:'#34d9a8' }}>●</span> {data.dataSource}
                   <button onClick={() => analyze(lastQuery, true)} title="새로고침" style={{ background:'none', border:'none', cursor:'pointer', color:'var(--text-muted)', padding:2, display:'flex' }}>
@@ -259,6 +275,11 @@ export default function CompanyView() {
                         {q.YoY != null && <span style={{ color:q.YoY>=0?'#34d9a8':'#ff6b6b' }}>{q.YoY>=0?'+':''}{q.YoY}%</span>}
                       </div>
                     ))}
+                  </div>
+                )}
+                {chartData.some((q: any) => q.isPreliminary) && (
+                  <div style={{ fontSize:11, color:'var(--text-muted)', marginTop:10 }}>
+                    * 잠정치 — 최근 발표된 실적으로, 정식 확정 시 소폭 정정될 수 있습니다.
                   </div>
                 )}
               </>
